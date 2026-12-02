@@ -53,8 +53,30 @@ The upper brake support slides through the central openings of the lower brake s
 
 ## Electronics
 
-The two load cells are electrically interconnected to measure the force transmitted through the lower elastomer support. As the load cells deform, their strain-sensitive elements produce an electrical signal that varies with the applied force.
+The brake uses two 50 kg three-wire load cells connected to an HX711. The load cells form a full Wheatstone bridge, converting the applied force into a differential voltage. The HX711 amplifies and digitizes this signal using its 24-bit ADC.
 
-The load cell signal must be amplified and digitized before it can be processed by the Arduino Pro Micro. The firmware can tare the unloaded reading and map the calibrated force range to a normalized brake input for the racing simulator.
+### Load Cell Wiring
 
-The exact load cell wiring, signal-conditioning module and calibration procedure are to be documented in the [software directory](../software/).
+| HX711 terminal | Load cell 1 | Load cell 2 |
+| --- | --- | --- |
+| E+ | White | Black |
+| E- | Black | White |
+| A+ | Red | — |
+| A- | — | Red |
+
+The red wires are the center taps of the two half-bridges. The black and white wires are cross-connected to combine their force measurements. Verify the center taps by resistance measurement before connecting replacement sensors.
+
+### HX711 and Pro Micro
+
+| HX711 pin | Pro Micro connection |
+| --- | --- |
+| VCC | VCC |
+| GND | GND |
+| DT (DOUT) | Digital input |
+| SCK | Digital output |
+
+The HX711 communicates with the Pro Micro through its dedicated two-wire clock/data interface and supports sampling rates of 10 or 80 SPS. The Pro Micro tares and calibrates the measured signal, then maps it to the brake axis.
+
+See the [software directory](../software/) for firmware and GPIO assignments.
+
+**References:** [HX711 datasheet](https://cdn.sparkfun.com/assets/b/f/5/a/e/hx711F_EN.pdf) · [Load cell wiring](https://circuitjournal.com/50kg-load-cells-with-HX711)
