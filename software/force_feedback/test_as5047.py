@@ -11,8 +11,8 @@ import time
 import odrive
 from odrive.enums import ENCODER_MODE_SPI_ABS_AMS
 
-CS_GPIO = 4          # <-- CHANGE to the GPIO you wired to the sensor CS
-DURATION_S = 30
+CS_GPIO = 6          # <-- CHANGE to the GPIO you wired to the sensor CS
+DURATION_S = 300
 
 odrv0 = odrive.find_any(timeout=10)
 enc = odrv0.axis0.encoder

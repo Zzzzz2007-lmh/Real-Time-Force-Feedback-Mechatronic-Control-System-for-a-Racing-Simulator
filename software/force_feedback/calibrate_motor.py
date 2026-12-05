@@ -12,7 +12,7 @@ from odrive.utils import dump_errors
 # ---- EDIT THESE ----
 POLE_PAIRS = 15            # = number of MAGNETS / 2. Count the magnets, do not guess.
 CPR = 16384                # AS5047P in SPI mode, 14-bit
-CS_GPIO = 4                # must match your wiring
+CS_GPIO = 6                # must match your wiring
 CURRENT_LIM_A = 10.0       # keep low for first runs
 CALIB_CURRENT_A = 5.0      # calibration test current
 VEL_LIM_TURNS_S = 5.0
