@@ -45,7 +45,7 @@ A DIY direct-drive sim racing rig built from 3D-printed parts, a repurposed hove
 flowchart LR
     subgraph Wheel["Steering wheel (rotating)"]
         SW["2 × paddle shifter<br/>microswitches"] --> WOB["Pro Micro<br/>wheel_on_board"]
-        OLED["1.3&quot; OLED (I²C)"] --- WOB
+        OLED["1.3-inch OLED (I²C)"] --- WOB
         WOB --> CAN1["MCP2515 + TJA1050"]
         ENC["AS5047P encoder"]
     end
