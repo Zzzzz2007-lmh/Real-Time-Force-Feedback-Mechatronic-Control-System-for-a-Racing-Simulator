@@ -444,7 +444,7 @@ The solid data paths represent the implemented calculation and read-only acquisi
 Assetto Corsa publishes the raw force-feedback signal (`finalFF`) through shared memory. The engine normalizes it using a configurable full-scale value, applies a first-order low-pass filter, and scales it into physical torque:
 
 $$
-u=\operatorname{clip}\left(\frac{f_{\mathrm{AC}}}{f_{\mathrm{scale}}},-1,1\right),
+u=\mathrm{clip}\left(\frac{f_{\mathrm{AC}}}{f_{\mathrm{scale}}},-1,1\right),
 \qquad
 \tau_{\mathrm{game}}=sG\tau_{\max}\hat{u}
 $$
@@ -452,7 +452,7 @@ $$
 Here $s$ is the direction sign, $G$ is the gain, and $\hat{u}$ is the filtered normalized signal. The optional local damping and virtual soft-stop effects use encoder-derived wheel angle and velocity. The total torque is saturated and rate-limited before formatting:
 
 $$
-\tau_{\mathrm{target}}=\operatorname{clip}\left(
+\tau_{\mathrm{target}}=\mathrm{clip}\left(
 \tau_{\mathrm{game}}+\tau_{\mathrm{damper}}+\tau_{\mathrm{stop}},
 -\tau_{\max},\tau_{\max}\right)
 $$

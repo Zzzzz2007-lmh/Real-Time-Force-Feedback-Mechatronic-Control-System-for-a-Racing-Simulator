@@ -95,7 +95,7 @@ This produces a `WheelSample` containing steering angle, angular velocity and me
 The raw game force $f_{\mathrm{AC}}$ is normalized using a configurable full-scale value $f_{\mathrm{scale}}$:
 
 $$
-u_n=\operatorname{clip}\left(\frac{f_{\mathrm{AC}}}{f_{\mathrm{scale}}},-1,1\right)
+u_n=\mathrm{clip}\left(\frac{f_{\mathrm{AC}}}{f_{\mathrm{scale}}},-1,1\right)
 $$
 
 A first-order low-pass filter reduces abrupt variations while retaining the game-generated force-feedback waveform:
@@ -128,9 +128,9 @@ Virtual soft stops add restoring torque near the configured steering travel boun
 
 $$
 \tau_{\mathrm{stop}}=
--\operatorname{sgn}(\theta)
+-\mathrm{sgn}(\theta)
 \left[k_s(|\theta|-\theta_s)+c_s
-\max(0,\operatorname{sgn}(\theta)\omega)\right]
+\max(0,\mathrm{sgn}(\theta)\omega)\right]
 $$
 
 within the soft-stop region; elsewhere the term is zero. Damping and soft-stop gains default to zero, leaving the game's feedback as the main torque source.
@@ -141,7 +141,7 @@ The torque contributions are combined and saturated:
 
 $$
 \tau_{\mathrm{target}}=
-\operatorname{clip}(\tau_{\mathrm{game}}+\tau_{\mathrm{damper}}+
+\mathrm{clip}(\tau_{\mathrm{game}}+\tau_{\mathrm{damper}}+
 \tau_{\mathrm{stop}},-\tau_{\max},\tau_{\max})
 $$
 
@@ -149,7 +149,7 @@ A slew-rate limiter bounds torque changes between successive iterations:
 
 $$
 \tau_n=\tau_{n-1}+
-\operatorname{clip}(\tau_{\mathrm{target}}-\tau_{n-1},
+\mathrm{clip}(\tau_{\mathrm{target}}-\tau_{n-1},
 -R_{\max}\Delta t,R_{\max}\Delta t)
 $$
 
