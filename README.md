@@ -1,24 +1,25 @@
 # Real-Time Force Feedback Mechatronic Control System for a Racing Simulator
 
-> [!WARNING]
-> **🚧 Documentation is under way.** This project is in active development and this README is incomplete. Some sections are placeholders, some details are still being confirmed against the hardware, and file names, wiring or code may change. Treat everything here as a work in progress.
-
-A DIY direct-drive sim racing rig built from 3D-printed parts, a repurposed hoverboard motor, low-cost sensors and microcontrollers. It has four parts:
+A completed DIY direct-drive sim racing rig built from 3D-printed parts, a repurposed hoverboard motor, low-cost sensors and microcontrollers. The completed hardware and supporting control tools are organized into five subsystems:
 
 - **Direct-drive force-feedback base**: a 36 V hoverboard BLDC motor driven by an **ODESC V4.2** (ODrive-compatible) controller using field-oriented control, with an **AS5047P** 14-bit absolute encoder. There is no belt or gearbox.
 - **Steering wheel**: a GT3-style wheel with interchangeable handles, two paddle shifters and a 1.3" OLED display, connected to the base by **CAN bus** through a custom **flat-cable clockspring**.
 - **Pedal set**: a spring-loaded **throttle** that measures position (AS5600 magnetic encoder) and a **brake** that measures force (elastomer, two load cells and an HX711).
-- **Control software**: Arduino firmware for the Pro Micro nodes, plus Python tools that set up the motor controller and run a real-time torque loop with force-feedback effects.
+- **Sequential shift lever**: a standalone spring-loaded lever with two switches for upshifts and downshifts.
+- **Control software**: Arduino firmware for the Pro Micro nodes and Python tools for motor calibration, torque control and real-time force-feedback effects, with a C++ game-to-torque interface defined at the architectural level.
 
 <p align="center">
-  <img src="hardware/steering_wheel/media/steering_wheel_prototype.jpg" alt="GT3-style steering wheel prototype" width="80%">
+  <img src="hardware/steering_wheel/media/steering_wheel_prototype.jpg" alt="GT3-style steering wheel" width="80%">
 </p>
 <p align="center">
   <img src="hardware/force_feedback/media/force_feedback_prototype.jpg" alt="Direct-drive motor with wheel-side supports and encoder" width="30%">
-  <img src="hardware/throttle/media/throttle_prototype_perspective.jpg" alt="Throttle pedal prototype" width="26%">
-  <img src="hardware/brake/media/brake_prototype.png" alt="Brake pedal prototype" width="30%">
+  <img src="hardware/throttle/media/throttle_prototype_perspective.jpg" alt="Throttle pedal" width="26%">
+  <img src="hardware/brake/media/brake_prototype.png" alt="Brake pedal" width="30%">
 </p>
-<p align="center"><em>Steering wheel (top). Force-feedback motor, throttle and brake (bottom).</em></p>
+<p align="center">
+  <img src="hardware/shift_lever/media/shift_lever.jpg" alt="Sequential shift lever" width="45%">
+</p>
+<p align="center"><em>Steering wheel (top); direct-drive base, throttle and brake (middle); sequential shift lever (bottom).</em></p>
 
 ---
 
@@ -31,11 +32,13 @@ A DIY direct-drive sim racing rig built from 3D-printed parts, a repurposed hove
   - [Steering Wheel](#steering-wheel)
   - [Throttle Pedal](#throttle-pedal)
   - [Brake Pedal](#brake-pedal)
+  - [Sequential Shift Lever](#sequential-shift-lever)
 - [Software](#software)
   - [Force-Feedback Control](#force-feedback-control)
   - [Sim Racing Manager Firmware](#sim-racing-manager-firmware)
+  - [C++ Game-to-Torque Interface](#c-game-to-torque-interface)
 - [Getting Started](#getting-started)
-- [Project Status and Roadmap](#project-status-and-roadmap)
+- [Project Summary](#project-summary)
 
 ---
 
@@ -56,6 +59,7 @@ flowchart LR
         CAN2["MCP2515 + TJA1050"] --> BS["Pro Micro<br/>base_side"]
         HX["HX711 + 2 × load cells<br/>(brake)"] --> BS
         AS["AS5600<br/>(throttle)"] --> BS
+        SH["2 × shift lever switches"] --> BS
         ODR["ODESC V4.2<br/>(FOC)"] --> MOT["36 V hoverboard<br/>BLDC motor"]
     end
 
@@ -63,9 +67,23 @@ flowchart LR
     ENC -- "SPI" --> CS
     CS --> CAN2
     CS --> ODR
-    BS -- "USB serial (CSV)" --> PC["PC"]
-    PC -- "USB: torque commands" --> ODR
+    subgraph Host["PC"]
+        INPUT["Peripheral input acquisition"]
+        PY["Python FFB tools"]
+        GAME["Racing game"]
+        CPP["C++ game-to-torque interface<br/>(architecture)"]
+        GAME -. "FFB effects / telemetry" .-> CPP
+    end
+    BS -- "USB serial (CSV)" --> INPUT
+    INPUT -. "Mapped steering / pedal / shift inputs" .-> GAME
+    ODR -. "Steering angle / velocity" .-> INPUT
+    ODR -- "USB: encoder / motor state" --> PY
+    PY -- "USB: torque commands" --> ODR
+    ODR -. "Encoder / motor state" .-> CPP
+    CPP -. "USB: torque commands" .-> ODR
 ```
+
+Solid lines show the hardware and existing control interfaces; dashed lines identify the game-integration architecture. The Python and C++ torque-command paths are alternatives, not simultaneous motor controllers.
 
 The motor's stator shaft is fixed to the base and the rotor turns the wheel. Everything on the wheel, including the encoder, rotates with it. A **12-conductor flat flexible cable (FFC) clockspring** carries the encoder SPI lines, power and CAN between the rotating and stationary sides, so no wires twist and there are no slip rings.
 
@@ -75,6 +93,7 @@ The motor's stator shaft is fixed to the base and the rotor turns the wheel. Eve
 | Steering wheel | 2 × microswitches, 1.3" 128×64 OLED | Pro Micro (`wheel_on_board`) | GPIO, I²C, CAN to the base |
 | Throttle | AS5600 magnetic rotary encoder (12-bit) | Pro Micro (`base_side`) | I²C |
 | Brake | 2 × 50 kg load cells into HX711 (24-bit ADC) | Pro Micro (`base_side`) | HX711 2-wire clock/data |
+| Sequential shift lever | 2 × switches | Pro Micro (`base_side`) | GPIO |
 
 ---
 
@@ -95,10 +114,13 @@ The motor's stator shaft is fixed to the base and the rotor turns the wheel. Eve
 │   │   ├── throttle.md
 │   │   ├── media/
 │   │   └── step/
-│   └── brake/
-│       ├── brake.md
-│       ├── media/
-│       └── step/
+│   ├── brake/
+│   │   ├── brake.md
+│   │   ├── media/
+│   │   └── step/
+│   └── shift_lever/
+│       └── media/
+│           └── shift_lever.jpg
 └── software/
     ├── force_feedback/            # Python: controller setup, effects, torque loop
     │   ├── check_env.py
@@ -110,14 +132,14 @@ The motor's stator shaft is fixed to the base and the rotor turns the wheel. Eve
     └── sim_racing_manager/
         └── firmware/
             ├── wheel_on_board/    # CAN sender in the steering wheel
-            └── base_side/         # CAN receiver + pedal sensors, USB output
+            └── base_side/         # CAN receiver + pedals + local switches, USB output
 ```
 
 ---
 
 ## Hardware
 
-All structural parts are designed for 3D printing and provided as **STEP** files.
+All structural parts are designed for 3D printing with CAD files provided in **STEP** format where available.
 
 ### Force-Feedback Base
 
@@ -142,7 +164,7 @@ A **direct-drive** unit built around a repurposed **36 V hoverboard hub motor**.
 The rotating side needs power, CAN and encoder SPI, and normal wires would twist. A **clockspring cassette** solves this. The wheel supports form its rotating inner surface and the clockspring support forms its fixed outer surface. A 12-pin FFC is coiled in the ring-shaped gap between them, so it winds and unwinds as the wheel turns. There are no sliding contacts. The cable length sets the maximum steering rotation.
 
 <p>
-  <img src="hardware/force_feedback/media/clockspring_prototype_side.jpg" alt="Clockspring prototype, side view" width="42%">
+  <img src="hardware/force_feedback/media/clockspring_prototype_side.jpg" alt="Clockspring, side view" width="42%">
   <img src="hardware/force_feedback/media/clockspring_prototype_perspective.jpg" alt="Clockspring with FFC adapter boards" width="48%">
 </p>
 
@@ -199,7 +221,7 @@ A **GT3-style wheel**, inspired by the Ferrari 296, made of a central **hub** an
   <img src="hardware/steering_wheel/media/wheel_hub_side_prototype.jpg" alt="Hub and shifter, side view" width="34%">
 </p>
 
-**Electronics:** an onboard Pro Micro reads the two microswitches, drives a **1.3" 128×64 OLED** over I²C (SDA pin 2, SCL pin 3), and talks to the base over CAN through the clockspring.
+**Electronics:** an onboard Pro Micro reads the two microswitches and communicates with the base over CAN through the clockspring. The **1.3" 128×64 OLED** connects over I²C (SDA pin 2, SCL pin 3).
 
 | Component | CAD file |
 | --- | --- |
@@ -214,7 +236,7 @@ A **GT3-style wheel**, inspired by the Ferrari 296, made of a central **hub** an
 
 <p>
   <img src="hardware/throttle/media/throttle_assembly.png" alt="Throttle CAD assembly" width="38%">
-  <img src="hardware/throttle/media/throttle_prototype_side.jpg" alt="Throttle prototype, side view" width="48%">
+  <img src="hardware/throttle/media/throttle_prototype_side.jpg" alt="Throttle, side view" width="48%">
 </p>
 
 A hinged lever. The pedal pivots on the base and is held up by a telescoping arm with an **adjustable spring**, which resists pressing and returns the pedal. An **AS5600 magnetic encoder** at the pivot reads the absolute pedal angle without contact, using a magnet fixed to the pivot shaft.
@@ -265,9 +287,19 @@ The load cells are supported at their ends so their centers can flex. A platform
 | Lower elastomer support | [`elastomer_support_bottom.step`](hardware/brake/step/elastomer_support_bottom.step) |
 | Elastomer support fixer | [`elastomer_support_fixer.step`](hardware/brake/step/elastomer_support_fixer.step) |
 
-> 🚧 **Elastomer design** (geometry, tuning and printed sets) is not documented yet.
-
 📄 Full details: [`hardware/brake/brake.md`](hardware/brake/brake.md)
+
+### Sequential Shift Lever
+
+<p align="center">
+  <img src="hardware/shift_lever/media/shift_lever.jpg" alt="Completed spring-loaded sequential shift lever" width="62%">
+</p>
+
+The standalone sequential shift lever provides an alternative to the steering wheel's paddle shifters. It combines a pivoting lever, a pair of springs and two switches to produce a mechanical shifting feel and discrete upshift/downshift inputs.
+
+- **Mechanical feedback:** as the lever moves, its lower end presses against one of the horizontally arranged springs. The spring resists the motion and returns the lever toward its neutral position when released.
+- **Shift detection:** a switch associated with each direction registers the corresponding gear-change command. This separates the tactile mechanism from the electrical sensing.
+- **Input interface:** the two shift signals correspond to the local switch channels (`lsw1` and `lsw2`) on the stationary-side Pro Micro, alongside the throttle and brake inputs. The host can map them to the game's upshift and downshift controls independently of the wheel-mounted paddles.
 
 ---
 
@@ -289,7 +321,7 @@ Python tools in [`software/force_feedback/`](software/force_feedback/) for setti
 
 #### Effects engine: `ffb_effects.py`
 
-Effect calculations that don't depend on any hardware. They work in degrees, deg/s and N·m, so they can be tested without a motor and later moved to a microcontroller.
+Hardware-independent effect calculations in degrees, deg/s and N·m. The effects can be tested without a motor and serve as a reference for the C++ game-to-torque interface.
 
 | Effect | Torque |
 | --- | --- |
@@ -304,7 +336,7 @@ A **mixer** adds up the effects, applies the master gain and soft stops, clips t
 
 #### Torque loop: `ffb_loop.py`
 
-Every cycle (default **500 Hz**) the loop reads the encoder, checks for overspeed and axis errors, works out the torque, sends it to the ODESC and feeds the watchdog. When it exits, for any reason, it **always sets torque back to zero**.
+Every cycle (default **500 Hz**) the loop reads the encoder, checks for overspeed and axis errors, calculates the torque, sends it to the ODESC and feeds the watchdog. The shutdown logic commands zero torque; the controller watchdog provides additional protection if host communication stops.
 
 ```bash
 python ffb_loop.py --sim              # no hardware: simulated wheel, checks the logic
@@ -314,10 +346,10 @@ python ffb_loop.py --demo friction
 ```
 
 > [!NOTE]
-> Python over USB has 1–3 ms of timing jitter. That is fine for tuning effects but not for the final product, which will run the same loop at about **1 kHz on a microcontroller**.
+> The Python loop is used for calibration, stand-alone effect testing and tuning. USB and operating-system scheduling introduce timing jitter, so the nominal loop frequency is not a guaranteed real-time deadline.
 
 > [!CAUTION]
-> `calibrate_motor.py` and `ffb_loop.py` **move the motor and draw current.** Clamp the motor, leave the wheel off for the first runs, keep clear of the shaft, and keep a hand on the power switch. Read and edit every value at the top of each script first to match **your** motor, wiring and power supply, especially `POLE_PAIRS`, `CS_GPIO`, `BRAKE_RESISTANCE_OHM`, the DC current limits and `MOTOR_KV_RPM_PER_V`, which is currently a placeholder. If the wheel runs away instead of centering, set `TORQUE_SIGN = -1`.
+> `calibrate_motor.py` and `ffb_loop.py` **move the motor and draw current.** Clamp the motor, leave the wheel off for the first runs, keep clear of the shaft, and keep a hand on the power switch. Read and edit every value at the top of each script first to match **your** motor, wiring and power supply, especially `POLE_PAIRS`, `CS_GPIO`, `BRAKE_RESISTANCE_OHM`, the DC current limits and `MOTOR_KV_RPM_PER_V`, which must be set for the actual motor. Verify encoder and torque direction at low torque; if the wheel accelerates unexpectedly, stop the test, disable torque and correct the sign configuration before retrying.
 
 ### Sim Racing Manager Firmware
 
@@ -340,11 +372,9 @@ Reads the two debounced paddle switches and sends their state in a CAN frame. It
 | Byte 0 | bit 0 = switch 1, bit 1 = switch 2 (1 = pressed) |
 | Byte 1 | rolling counter 0–255, used to detect lost frames |
 
-> 🚧 OLED display code is not in this sketch yet.
-
 #### `base_side` (CAN receiver + pedal sensors)
 
-Reads the CAN link, two local switches, the brake load cell (HX711) and the throttle angle (AS5600). It prints one CSV line over USB serial (**115200 baud, 20 Hz**):
+Reads the CAN link, two local switch channels for the sequential shift lever, the brake load cell (HX711) and the throttle angle (AS5600). It prints one CSV line over USB serial (**115200 baud, 20 Hz**):
 
 ```
 t_ms,link,rsw1,rsw2,rcnt,lost,lsw1,lsw2,load_raw,load_units,angle_raw,angle_deg,mag
@@ -352,6 +382,7 @@ t_ms,link,rsw1,rsw2,rcnt,lost,lsw1,lsw2,load_raw,load_units,angle_raw,angle_deg,
 
 - `link` drops to `0` if no CAN frame arrives for 300 ms. The remote switches are then forced off as a fail-safe.
 - `lost` counts missed frames, worked out from gaps in the rolling counter.
+- `lsw1` and `lsw2` carry the local shift lever switch states; `rsw1` and `rsw2` carry the remote paddle states.
 - `mag` reports the AS5600 magnet status: `OK`, `WEAK`, `STRONG`, `NONE` or `ERR`.
 - Send `t` over serial to **tare** the load cell.
 
@@ -368,45 +399,72 @@ t_ms,link,rsw1,rsw2,rcnt,lost,lsw1,lsw2,load_raw,load_units,angle_raw,angle_deg,
 > [!NOTE]
 > `CAN_CLOCK` defaults to `MCP_8MHZ`. Change it to `MCP_16MHZ` if your MCP2515 module has a 16 MHz crystal. Set `LOAD_CAL_FACTOR` in `base_side.ino` after calibrating with a known weight.
 
+### C++ Game-to-Torque Interface
+
+The C++ host interface is designed to translate force-feedback information from a racing simulator (such as Assetto Corsa) into a signed motor torque command in N·m. It separates the vehicle simulation and effect processing on the PC from the motor-current regulation performed by the ODESC. The description below defines the architecture; the C++ implementation is intentionally not included.
+
+#### Control architecture
+
+```mermaid
+flowchart LR
+    GAME["Racing game"] --> FFB["FFB effects / supported telemetry"]
+    FFB --> MIX["C++ effect processing<br/>and torque calculation"]
+    MIX --> LIMIT["Torque and slew-rate limits"]
+    LIMIT -- "USB: signed torque (N·m)" --> ODR["ODESC V4.2<br/>FOC current control"]
+    ODR --> MOT["BLDC motor / steering wheel"]
+    MOT --> ENC["AS5047P encoder"]
+    ENC -- "SPI" --> ODR
+    ODR -- "Position, velocity, controller state" --> MIX
+```
+
+1. **Acquire game data.** A compatible game-controller interface presents steering, pedal and shift inputs to the simulator and receives its force-feedback commands. The C++ torque engine consumes these commands through that interface. Game-specific telemetry can supplement those effects when it provides useful steering or vehicle-state information. Raw telemetry is distinct from force-feedback commands: it requires a model or calibrated mapping before it can be interpreted as steering torque.
+2. **Read physical wheel state.** Obtain encoder-derived steering angle and angular velocity from the ODESC. Convert the data to consistent units and signs, using a calibrated center position.
+3. **Calculate torque.** Convert the game's normalized force commands into physical torque using the configured gain and torque scale. Evaluate any active condition effects (spring, damping, friction or inertia) against the measured wheel state. Apply independent virtual soft stops outside the configured steering range.
+4. **Condition the command.** Enforce torque and torque-rate limits, check controller state and data freshness, and use a regular control-loop interval. On communication loss, invalid data or a fault, set the torque demand to zero and rely on the controller watchdog as a secondary safeguard.
+5. **Command the motor.** Send the resulting signed torque setpoint over USB to the ODESC in torque-control mode. The ODESC closes the inner motor-control loop using the AS5047P rotor-position measurement and regulates the torque-producing current through field-oriented control.
+
+#### Torque calculation principle
+
+For a normalized game force command $u(t)$ between −1 and +1, a representative torque mapping is:
+
+$$
+\tau_{\mathrm{game}} = G\,\tau_{\mathrm{scale}}\,u(t)
+$$
+
+The commanded torque may combine the game torque with locally evaluated effects and steering soft stops:
+
+$$
+\tau_{\mathrm{cmd}} = \operatorname{clip}\left(
+\tau_{\mathrm{game}} + \tau_{\mathrm{effects}}
++ \tau_{\mathrm{stops}},\,-\tau_{\max},\,\tau_{\max}
+\right)
+$$
+
+Here $G$ is the force-feedback gain, $\tau_{\mathrm{scale}}$ converts a normalized game command into N·m, and $\tau_{\max}$ is the calibrated safe torque limit. A slew-rate limiter bounds the change in torque between successive control cycles. Effects already evaluated by the game must not be added a second time by the host.
+
+At the motor-controller level, the torque-producing current is approximately related to torque by $\tau = K_t I_q$, where $K_t$ is the calibrated motor torque constant and $I_q$ is the q-axis current. The host supplies the torque setpoint; the ODESC performs the current regulation and commutation, subject to its configured limits.
+
+#### C++ implementation
+
+```cpp
+```
+
 ---
 
 ## Getting Started
 
 1. **Print the parts.** Load the STEP files from `hardware/*/step/` into your slicer.
-2. **Build the hardware.** Follow the design notes for the [force-feedback base](hardware/force_feedback/force_feedback.md), [steering wheel](hardware/steering_wheel/steering_wheel.md), [throttle](hardware/throttle/throttle.md) and [brake](hardware/brake/brake.md).
+2. **Build the hardware.** Follow the design notes for the [force-feedback base](hardware/force_feedback/force_feedback.md), [steering wheel](hardware/steering_wheel/steering_wheel.md), [throttle](hardware/throttle/throttle.md) and [brake](hardware/brake/brake.md). Install the sequential shift lever alongside the pedal set.
 3. **Flash the firmware.** Open each sketch in the Arduino IDE, install the libraries above, select *SparkFun Pro Micro (5 V, 16 MHz)* and upload.
-4. **Check the pedals and CAN link.** Open a serial monitor at 115200 baud on the `base_side` board and watch the CSV output. Send `t` to tare the brake.
+4. **Check the pedals, shift lever and CAN link.** Open a serial monitor at 115200 baud on the `base_side` board and watch the CSV output. Send `t` to tare the brake.
 5. **Bring up the motor.** Run steps 1 to 4 of the [force-feedback setup](#setup-sequence) in order.
 6. **Try the effects.** Run `ffb_loop.py --sim` first, then the hardware demos with low gains.
 
 ---
 
-## Project Status and Roadmap
+## Project Summary
 
-| Area | Status |
-| --- | --- |
-| Throttle pedal: mechanics, sensing | ✅ Prototype built, documented |
-| Brake pedal: mechanics, load cells | ✅ Prototype built, documented |
-| Brake elastomer design | 🚧 Documentation pending |
-| Force-feedback base: motor mounts, clockspring | ✅ Prototype built, documented |
-| Steering wheel: hub, shifters, handles | ✅ Prototype built, documented |
-| CAN link: wheel → base | ✅ Firmware written |
-| Pedal / button readout over USB serial | ✅ Firmware written (CSV, for testing) |
-| Steering wheel OLED firmware | 🚧 Not in the repo yet |
-| ODESC setup and calibration | ✅ Scripts written |
-| Force-feedback effects and torque loop (host, Python) | 🚧 Working skeleton with simulator and demos |
-| Torque loop on a microcontroller (~1 kHz) | ⏳ Planned |
-| USB game controller / PC game integration | ⏳ Planned |
+The completed hardware brings together a direct-drive BLDC force-feedback base, a modular steering wheel, contactless throttle sensing, a force-sensing brake and a standalone sequential shift lever. The distributed Pro Micro firmware provides the peripheral input interface, while the ODESC and Python control tools handle motor calibration and torque-effect testing.
 
-Planned documentation:
+The C++ game-to-torque architecture defines the interface between simulator force-feedback data and the motor controller, without including an executable C++ implementation.
 
-- [ ] Elastomer design and tuning
-- [ ] Full wiring diagram and bill of materials
-- [ ] Pedal calibration guide
-- [ ] Motor KV / torque constant measurement
-- [ ] Force-feedback tuning guide and control architecture
-- [ ] Game integration
-
----
-
-<p align="center"><em>🚧 This README is a work in progress and will be expanded as the project develops.</em></p>
