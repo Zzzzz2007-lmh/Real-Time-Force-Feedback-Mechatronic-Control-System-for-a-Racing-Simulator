@@ -6,7 +6,7 @@ A completed DIY direct-drive sim racing rig built from 3D-printed parts, a repur
 - **Steering wheel**: a GT3-style wheel with interchangeable handles, two paddle shifters and a 1.3" OLED display, connected to the base by **CAN bus** through a custom **flat-cable clockspring**.
 - **Pedal set**: a spring-loaded **throttle** that measures position (AS5600 magnetic encoder) and a **brake** that measures force (elastomer, two load cells and an HX711).
 - **Sequential shift lever**: a standalone spring-loaded lever with two switches for upshifts and downshifts.
-- **Control software**: Arduino firmware for the Pro Micro nodes and Python tools for motor calibration, torque control and real-time force-feedback effects, with a C++ game-to-torque interface defined at the architectural level.
+- **Control software**: Arduino firmware for the Pro Micro nodes and Python tools for motor calibration, torque control and real-time force-feedback effects, plus a modular **C++17 game-to-torque engine** that reads Assetto Corsa feedback, incorporates encoder measurements and calculates bounded motor torque demands.
 
 <p align="center">
   <img src="hardware/steering_wheel/media/steering_wheel_prototype.jpg" alt="GT3-style steering wheel" width="80%">
@@ -70,20 +70,22 @@ flowchart LR
     subgraph Host["PC"]
         INPUT["Peripheral input acquisition"]
         PY["Python FFB tools"]
-        GAME["Racing game"]
-        CPP["C++ game-to-torque interface<br/>(architecture)"]
-        GAME -. "FFB effects / telemetry" .-> CPP
+        GAME["Assetto Corsa"]
+        CPP["C++ game-to-torque engine"]
+        LOG["Torque command preview / CSV log"]
+        GAME -- "Shared-memory FFB" --> CPP
+        CPP --> LOG
     end
     BS -- "USB serial (CSV)" --> INPUT
     INPUT -. "Mapped steering / pedal / shift inputs" .-> GAME
     ODR -. "Steering angle / velocity" .-> INPUT
     ODR -- "USB: encoder / motor state" --> PY
     PY -- "USB: torque commands" --> ODR
-    ODR -. "Encoder / motor state" .-> CPP
-    CPP -. "USB: torque commands" .-> ODR
+    ODR -- "ASCII encoder feedback" --> CPP
+    CPP -. "Live torque output interface" .-> ODR
 ```
 
-Solid lines show the hardware and existing control interfaces; dashed lines identify the game-integration architecture. The Python and C++ torque-command paths are alternatives, not simultaneous motor controllers.
+Solid lines represent the hardware, data acquisition and implemented software interfaces. Dashed lines represent the intended game-controller input mapping and live C++ torque-output path. The C++ engine computes and logs torque demands; the Python tools provide the existing motor-control and calibration interface. The C++ encoder reader requires compatible ODESC ASCII firmware.
 
 The motor's stator shaft is fixed to the base and the rotor turns the wheel. Everything on the wheel, including the encoder, rotates with it. A **12-conductor flat flexible cable (FFC) clockspring** carries the encoder SPI lines, power and CAN between the rotating and stationary sides, so no wires twist and there are no slip rings.
 
@@ -122,13 +124,21 @@ The motor's stator shaft is fixed to the base and the rotor turns the wheel. Eve
 │       └── media/
 │           └── shift_lever.jpg
 └── software/
-    ├── force_feedback/            # Python: controller setup, effects, torque loop
+    ├── force_feedback/            # Controller setup, effects and game-to-torque control
     │   ├── check_env.py
     │   ├── test_as5047.py
     │   ├── calibrate_motor.py
     │   ├── ffb_config.py
     │   ├── ffb_effects.py
-    │   └── ffb_loop.py
+    │   ├── ffb_loop.py
+    │   └── cpp/                   # C++17 game-to-torque engine
+    │       ├── main.cpp
+    │       ├── ac_shared_memory.hpp
+    │       ├── torque_engine.hpp
+    │       ├── odrive_ascii.hpp
+    │       ├── tests.cpp
+    │       ├── CMakeLists.txt
+    │       └── README.md
     └── sim_racing_manager/
         └── firmware/
             ├── wheel_on_board/    # CAN sender in the steering wheel
@@ -401,53 +411,64 @@ t_ms,link,rsw1,rsw2,rcnt,lost,lsw1,lsw2,load_raw,load_units,angle_raw,angle_deg,
 
 ### C++ Game-to-Torque Interface
 
-The C++ host interface is designed to translate force-feedback information from a racing simulator (such as Assetto Corsa) into a signed motor torque command in N·m. It separates the vehicle simulation and effect processing on the PC from the motor-current regulation performed by the ODESC. The description below defines the architecture; the C++ implementation is intentionally not included.
+The [C++17 force-feedback module](software/force_feedback/cpp/) translates Assetto Corsa steering feedback into a signed motor torque demand in N·m. It separates game-data acquisition, encoder feedback, torque calculation and controller communication, allowing the control law to be evaluated independently of a specific game or hardware transport.
 
 #### Control architecture
 
 ```mermaid
 flowchart LR
-    GAME["Racing game"] --> FFB["FFB effects / supported telemetry"]
-    FFB --> MIX["C++ effect processing<br/>and torque calculation"]
+    GAME["Assetto Corsa"] --> SHM["Shared memory<br/>finalFF and packet status"]
+    SHM --> MIX["C++ torque engine"]
+    ODR["ODESC V4.2"] -- "Read-only ASCII feedback" --> MIX
     MIX --> LIMIT["Torque and slew-rate limits"]
-    LIMIT -- "USB: signed torque (N·m)" --> ODR["ODESC V4.2<br/>FOC current control"]
-    ODR --> MOT["BLDC motor / steering wheel"]
+    LIMIT --> CMD["Signed torque command"]
+    CMD --> LOG["CSV log / command preview"]
+    CMD -. "Live torque output" .-> ODR
+    ODR -. "FOC current control" .-> MOT["BLDC motor / steering wheel"]
     MOT --> ENC["AS5047P encoder"]
     ENC -- "SPI" --> ODR
-    ODR -- "Position, velocity, controller state" --> MIX
 ```
 
-1. **Acquire game data.** A compatible game-controller interface presents steering, pedal and shift inputs to the simulator and receives its force-feedback commands. The C++ torque engine consumes these commands through that interface. Game-specific telemetry can supplement those effects when it provides useful steering or vehicle-state information. Raw telemetry is distinct from force-feedback commands: it requires a model or calibrated mapping before it can be interpreted as steering torque.
-2. **Read physical wheel state.** Obtain encoder-derived steering angle and angular velocity from the ODESC. Convert the data to consistent units and signs, using a calibrated center position.
-3. **Calculate torque.** Convert the game's normalized force commands into physical torque using the configured gain and torque scale. Evaluate any active condition effects (spring, damping, friction or inertia) against the measured wheel state. Apply independent virtual soft stops outside the configured steering range.
-4. **Condition the command.** Enforce torque and torque-rate limits, check controller state and data freshness, and use a regular control-loop interval. On communication loss, invalid data or a fault, set the torque demand to zero and rely on the controller watchdog as a secondary safeguard.
-5. **Command the motor.** Send the resulting signed torque setpoint over USB to the ODESC in torque-control mode. The ODESC closes the inner motor-control loop using the AS5047P rotor-position measurement and regulates the torque-producing current through field-oriented control.
+The solid data paths represent the implemented calculation and read-only acquisition interfaces. The dashed path represents the intended live motor-output interface.
 
-#### Torque calculation principle
+| Component | Function |
+| --- | --- |
+| [`main.cpp`](software/force_feedback/cpp/main.cpp) | Control-loop timing, acquisition, orchestration and logging |
+| [`ac_shared_memory.hpp`](software/force_feedback/cpp/ac_shared_memory.hpp) | Game feedback and packet freshness from Windows shared memory |
+| [`torque_engine.hpp`](software/force_feedback/cpp/torque_engine.hpp) | Hardware-independent filtering, torque calculation, effect mixing and limits |
+| [`odrive_ascii.hpp`](software/force_feedback/cpp/odrive_ascii.hpp) | Read-only encoder queries and torque-command formatting |
+| [`tests.cpp`](software/force_feedback/cpp/tests.cpp) | Unit tests for numerical calculations, validation and protocol handling |
 
-For a normalized game force command $u(t)$ between −1 and +1, a representative torque mapping is:
+#### Game-to-torque control law
 
-$$
-\tau_{\mathrm{game}} = G\,\tau_{\mathrm{scale}}\,u(t)
-$$
-
-The commanded torque may combine the game torque with locally evaluated effects and steering soft stops:
+Assetto Corsa publishes the raw force-feedback signal (`finalFF`) through shared memory. The engine normalizes it using a configurable full-scale value, applies a first-order low-pass filter, and scales it into physical torque:
 
 $$
-\tau_{\mathrm{cmd}} = \operatorname{clip}\left(
-\tau_{\mathrm{game}} + \tau_{\mathrm{effects}}
-+ \tau_{\mathrm{stops}},\,-\tau_{\max},\,\tau_{\max}
-\right)
+u=\operatorname{clip}\left(\frac{f_{\mathrm{AC}}}{f_{\mathrm{scale}}},-1,1\right),
+\qquad
+\tau_{\mathrm{game}}=sG\tau_{\max}\hat{u}
 $$
 
-Here $G$ is the force-feedback gain, $\tau_{\mathrm{scale}}$ converts a normalized game command into N·m, and $\tau_{\max}$ is the calibrated safe torque limit. A slew-rate limiter bounds the change in torque between successive control cycles. Effects already evaluated by the game must not be added a second time by the host.
+Here $s$ is the direction sign, $G$ is the gain, and $\hat{u}$ is the filtered normalized signal. The optional local damping and virtual soft-stop effects use encoder-derived wheel angle and velocity. The total torque is saturated and rate-limited before formatting:
 
-At the motor-controller level, the torque-producing current is approximately related to torque by $\tau = K_t I_q$, where $K_t$ is the calibrated motor torque constant and $I_q$ is the q-axis current. The host supplies the torque setpoint; the ODESC performs the current regulation and commutation, subject to its configured limits.
+$$
+\tau_{\mathrm{target}}=\operatorname{clip}\left(
+\tau_{\mathrm{game}}+\tau_{\mathrm{damper}}+\tau_{\mathrm{stop}},
+-\tau_{\max},\tau_{\max}\right)
+$$
 
-#### C++ implementation
+The nominal host loop runs at 100 Hz and uses the actual elapsed time for each calculation. Invalid or stale feedback, overspeed, travel-limit crossings and excessive loop delays reset the filter and produce zero calculated torque demand. The configured limits are calculation parameters, not independently validated hardware safety ratings.
 
-```cpp
-```
+The ODESC is responsible for the inner field-oriented current-control loop. At the motor level, torque is approximately related to q-axis current by $\tau=K_t I_q$, where $K_t$ is the calibrated torque constant.
+
+#### Implementation scope and validation
+
+The module calculates and logs the signed torque setpoint and its ODrive ASCII command representation. A compatible ASCII serial interface also supports read-only encoder position and velocity acquisition. Live torque transmission and axis arming are outside this module's current implementation; the Python tools provide the existing hardware-control interface.
+
+The portable C++ control engine passed 24 unit tests, including torque saturation, slew-rate limiting and invalid-data rejection. In a six-second simulation with 596 logged samples, all 100 simulated stale-data samples produced zero calculated torque. The Windows-specific interfaces and physical live torque output have not been validated on the actual hardware.
+
+📄 Full program structure, data flow and control equations: [`software/force_feedback/cpp/README.md`](software/force_feedback/cpp/README.md)
+
 
 ---
 
@@ -466,5 +487,5 @@ At the motor-controller level, the torque-producing current is approximately rel
 
 The completed hardware brings together a direct-drive BLDC force-feedback base, a modular steering wheel, contactless throttle sensing, a force-sensing brake and a standalone sequential shift lever. The distributed Pro Micro firmware provides the peripheral input interface, while the ODESC and Python control tools handle motor calibration and torque-effect testing.
 
-The C++ game-to-torque architecture defines the interface between simulator force-feedback data and the motor controller, without including an executable C++ implementation.
+The C++17 module extends the control architecture with Assetto Corsa game-data acquisition, encoder-feedback processing, torque-effect calculation, command limits and diagnostic logging. It complements the Python motor-control tools by translating simulator feedback into a controller-facing torque demand.
 
